@@ -1,0 +1,199 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pong Duel</title>
+<meta name="claude:search" content="A two-player Pong game styled like a table tennis table. One player creates a game and shares a four-letter code, the other joins and they play online to 7 points. Two people can also play on one keyboard or screen.">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e8eef4;--ink:#0d2238;--table:#14558f;--line:#fff;--ball:#ff9a1f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0a1726;--ink:#e6eef7;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0a1726;--ink:#e6eef7;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 "Chakra Petch",system-ui,sans-serif}
+main{max-width:800px;margin:auto;padding:16px}
+h1{margin:0 0 8px;font-size:2rem}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center}
+button,input{font:inherit;padding:8px 14px;border:2px solid var(--ink);border-radius:4px;background:transparent;color:var(--ink)}
+button{cursor:pointer;font-weight:700}
+button.main{background:var(--ball);border-color:var(--ball);color:#0d2238}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
+input{width:7ch;text-transform:uppercase}
+canvas{width:100%;aspect-ratio:8/5;background:var(--table);border-radius:6px;touch-action:none;display:block}
+#menu{flex-direction:column;align-items:stretch;max-width:340px;margin:24px auto;gap:12px}
+#menu .row{margin:0;flex-wrap:nowrap}
+#menu input{flex:1;min-width:0;width:auto}
+select{font:inherit;padding:6px;border:2px solid var(--ink);border-radius:4px;background:var(--bg);color:var(--ink)}
+summary{cursor:pointer;font-weight:700}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Pong Duel</h1>
+<nav class="row" id="menu" aria-label="Main menu">
+<button class="main" id="create" disabled>Create online game</button>
+<div class="row"><input id="code" maxlength="4" placeholder="Code" aria-label="Game code">
+<button id="join" disabled>Join game</button></div>
+<div class="row"><button class="main" id="cpu">Play the computer</button>
+<select id="level" aria-label="Computer difficulty"><option value="220">Easy</option><option value="330" selected>Medium</option><option value="470">Hard</option></select></div>
+<button id="local">Play on this screen</button>
+<label>Points to win <select id="win"><option>5</option><option selected>7</option><option>11</option></select></label>
+<details><summary>How to play</summary><p>Drag on your side of the table, or use W/S or the arrow keys. On one keyboard, the left player uses W/S and the right player uses the arrows. Press Esc to return to the menu. In online games, the creator’s points setting applies.</p></details>
+</nav>
+<div class="row"><span id="msg" role="status">Connecting to online play…</span>
+<button id="stop" hidden>Stop</button><button id="again" hidden>Restart</button><button id="quit" hidden>Back to menu</button></div>
+<div id="game" hidden><canvas id="c" width="800" height="500" aria-label="Pong table"></canvas></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+// Online play: PeerJS connects the two browsers directly
+const onlineRoom={join(name,role){return new Promise((ok,fail)=>{
+  const id='pongduel-x7-'+name,p=role==='host'?new Peer(id):new Peer();
+  const mine={};let conn=null,other=null,done=false;
+  const net={
+    presence(patch){Object.assign(mine,patch);if(conn&&conn.open)conn.send(mine);return Promise.resolve()},
+    peers(){const a=[{sameTab:true,peer:p.id}];
+      if(conn&&other)a.push({sameTab:false,kind:'viewer',peer:conn.peer,presence:other});return a},
+    connected(){return !p.destroyed},
+    leave(){p.destroy()}
+  };
+  function wire(c){conn=c;
+    c.on('open',()=>c.send(mine));
+    c.on('data',d=>other=d);
+    c.on('close',()=>{if(conn===c){conn=null;other=null}});
+  }
+  const timer=setTimeout(()=>{if(!done){p.destroy();fail(new Error('timeout'))}},10000);
+  p.on('open',()=>{done=true;clearTimeout(timer);if(role==='guest')wire(p.connect(id));ok(net)});
+  p.on('connection',c=>{if(conn){c.on('open',()=>c.close())}else wire(c)});
+  p.on('error',e=>{if(!done){clearTimeout(timer);p.destroy();fail(e)}});
+})}};
+</script>
+<script>
+const $=id=>document.getElementById(id),ctx=$('c').getContext('2d');
+const W=800,H=500,PH=90;let WIN=7;
+let mode=null,room=null,net=null,code='',keys={},y=[250,250],g,opp=null,view=null,got=0,lastSend=0,rm=0,seenRm=0,played=false,paused=false,sp=0,seenSp=0;
+const fresh=()=>({x:400,y:250,vx:0,vy:0,s:[0,0],wait:1.2,dir:Math.random()<.5?-1:1});
+g=fresh();
+const say=t=>{if($('msg').textContent!==t)$('msg').textContent=t};
+
+if(window.Peer){room=onlineRoom;$('create').disabled=$('join').disabled=false;say('Choose how to play.')}
+else say('Online play needs an internet connection. You can still play offline.');
+
+function begin(m){mode=m;g=fresh();y=[250,250];opp=null;view=null;rm=seenRm=0;played=false;
+  WIN=+$('win').value;paused=false;sp=seenSp=0;$('stop').hidden=$('again').hidden=false;
+  $('menu').hidden=true;$('game').hidden=$('quit').hidden=false;}
+async function online(m,c){
+  $('create').disabled=$('join').disabled=true;say('Connecting…');
+  try{
+    net=await room.join(c.toLowerCase(),m);
+    code=c;begin(m);got=performance.now();
+    await net.presence({role:m,y:250,rm:0,sp:0,st:null,opp:null});
+  }catch(e){quit();say('Couldn’t connect. Try again in a moment.')}
+  $('create').disabled=$('join').disabled=false;
+}
+function quit(){if(net)net.leave();net=null;mode=null;g=fresh();view=null;
+  $('menu').hidden=false;$('game').hidden=$('quit').hidden=$('again').hidden=$('stop').hidden=true;say('Create a game, or enter a friend’s code.')}
+$('create').onclick=()=>online('host',Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join(''));
+$('join').onclick=()=>{const c=$('code').value.trim().toUpperCase();
+  /^[A-Z]{4}$/.test(c)?online('guest',c):say('Enter the 4-letter code your friend sees.')};
+$('local').onclick=()=>begin('local');
+$('cpu').onclick=e=>{e.target.blur();begin('cpu')};
+let aim=0,coming=false;
+function computer(dt){
+  const c=g.vx>0;
+  if(c&&!coming)aim=(Math.random()-.5)*110;
+  coming=c;
+  const d=(c?g.y+aim:H/2)-y[1],m=+$('level').value*dt;
+  y[1]=clamp(y[1]+Math.max(-m,Math.min(m,d)));
+}
+$('quit').onclick=quit;
+$('again').onclick=e=>{e.target.blur();if(mode==='guest')net.presence({rm:++rm});else{g=fresh();paused=false}};
+$('stop').onclick=e=>{e.target.blur();if(mode==='guest')net.presence({sp:++sp});else paused=!paused};
+
+addEventListener('keydown',e=>{if(e.code==='Escape'&&mode){quit();return}if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;keys[e.code]=true;if(mode&&e.code.startsWith('Arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>keys={});
+function point(e){
+  if(!mode||paused||(e.pointerType==='mouse'&&!e.buttons))return;
+  const r=$('c').getBoundingClientRect(),py=(e.clientY-r.top)/r.height*H;
+  const i=mode==='guest'?1:mode!=='local'?0:(e.clientX-r.left<r.width/2?0:1);
+  y[i]=clamp(py);
+}
+$('c').onpointerdown=$('c').onpointermove=point;
+const clamp=v=>Math.max(PH/2,Math.min(H-PH/2,v||0));
+
+function step(dt){
+  if(g.s.some(s=>s>=WIN))return;
+  if(g.wait>0){g.wait-=dt;if(g.wait<=0){g.vx=360*g.dir;g.vy=(Math.random()-.5)*300}return}
+  g.x+=g.vx*dt;g.y+=g.vy*dt;
+  if(g.y<8){g.y=8;g.vy=Math.abs(g.vy)}
+  if(g.y>H-8){g.y=H-8;g.vy=-Math.abs(g.vy)}
+  for(const i of[0,1]){
+    const px=i?W-32:32,d=i?1:-1;
+    if(g.vx*d>0&&(g.x-px)*d>-14&&(g.x-px)*d<14&&Math.abs(g.y-y[i])<PH/2+8){
+      const sp=Math.min(760,Math.hypot(g.vx,g.vy)*1.06),a=(g.y-y[i])/(PH/2+8);
+      g.vx=-d*sp*Math.cos(a);g.vy=sp*Math.sin(a);
+    }
+  }
+  if(g.x<-10||g.x>W+10){const w=g.x<0?1:0;g.s[w]++;Object.assign(g,{x:400,y:250,vx:0,vy:0,wait:1,dir:w?-1:1})}
+}
+const num=v=>Number.isFinite(v)?v:0;
+function sync(now){
+  const others=net.peers().filter(p=>!p.sameTab&&p.kind==='viewer');
+  if(!net.connected()){say('Reconnecting…');return false}
+  if(mode==='host'){
+    let p=others.find(p=>p.peer===opp);
+    if(!p){
+      if(opp){opp=null;g=fresh();paused=false}
+      p=others.find(p=>p.presence.role==='guest');
+      if(p){opp=p.peer;g=fresh();seenRm=num(p.presence.rm);seenSp=num(p.presence.sp);paused=false}
+    }
+    if(!p){say('Your code is '+code+'. Send it to your friend.');return false}
+    y[1]=clamp(p.presence.y);
+    if(num(p.presence.rm)!==seenRm){seenRm=num(p.presence.rm);g=fresh();paused=false}
+    if(num(p.presence.sp)!==seenSp){seenSp=num(p.presence.sp);paused=!paused}
+    say('Game '+code+'. You’re on the left.');return true;
+  }
+  const host=others.find(p=>p.presence.role==='host');
+  if(!host){say(played?'Your friend left the game.':'Looking for game '+code+'. Check the code if nothing happens.');return false}
+  const h=host.presence;
+  if(h.opp&&h.opp!==net.peers().find(p=>p.sameTab)?.peer){say('That game already has two players.');return false}
+  if(!h.st||!Array.isArray(h.st.s))return false;
+  if(h.st!==view){view=h.st;got=now;
+    g={x:num(view.x),y:num(view.y),vx:num(view.vx),vy:num(view.vy),s:[num(view.s[0]),num(view.s[1])],wait:num(view.wait)}}
+  WIN=num(h.st.w)||7;paused=!!h.st.p;y[0]=clamp(h.y);played=true;say('Game '+code+'. You’re on the right.');return true;
+}
+let last=performance.now();
+function loop(now){
+  const dt=paused?0:Math.min(.033,(now-last)/1000);last=now;
+  const move=(i,u,d)=>y[i]=clamp(y[i]+((keys[d]?1:0)-(keys[u]?1:0))*520*dt);
+  if(mode==='local'){move(0,'KeyW','KeyS');move(1,'ArrowUp','ArrowDown');step(dt);say('Two players, one screen.')}
+  else if(mode==='cpu'){move(0,'KeyW','KeyS');move(0,'ArrowUp','ArrowDown');computer(dt);step(dt);say('You’re on the left. The computer is on the right.')}
+  else if(mode){
+    const i=mode==='host'?0:1;move(i,'KeyW','KeyS');move(i,'ArrowUp','ArrowDown');
+    const ready=sync(now);
+    if(mode==='host'&&ready)step(dt);
+    else if(ready&&now-got<150&&g.wait<=0){g.x+=g.vx*dt;g.y+=g.vy*dt;if(g.y<8||g.y>H-8)g.vy*=-1}
+    if(now-lastSend>40){lastSend=now;
+      const me={y:Math.round(y[i])};
+      if(mode==='host'){me.opp=opp;me.st={x:Math.round(g.x),y:Math.round(g.y),vx:Math.round(g.vx),vy:Math.round(g.vy),s:[...g.s],wait:+g.wait.toFixed(2),w:WIN,p:paused}}
+      net.presence(me).catch(()=>{});
+    }
+  }
+  draw();requestAnimationFrame(loop);
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);ctx.fillStyle='#fff';
+  ctx.strokeStyle='#fff';ctx.lineWidth=4;ctx.strokeRect(8,8,W-16,H-16);
+  ctx.globalAlpha=.5;ctx.fillRect(399,8,2,H-16);ctx.globalAlpha=1;
+  ctx.font='700 64px "Chakra Petch",sans-serif';ctx.textAlign='center';
+  ctx.fillText(g.s[0],300,80);ctx.fillText(g.s[1],500,80);
+  ctx.fillRect(24,y[0]-PH/2,14,PH);ctx.fillRect(W-38,y[1]-PH/2,14,PH);
+  ctx.fillStyle='#ff9a1f';ctx.beginPath();ctx.arc(g.x,g.y,9,0,7);ctx.fill();
+  const over=g.s[0]>=WIN||g.s[1]>=WIN;
+  $('stop').textContent=paused?'Resume':'Stop';
+  if(paused){ctx.fillStyle='#fff';ctx.font='700 40px "Chakra Petch",sans-serif';ctx.fillText('Stopped',400,300)}
+  if(over){ctx.fillStyle='#fff';ctx.font='700 40px "Chakra Petch",sans-serif';
+    const left=g.s[0]>=WIN;
+    ctx.fillText(mode==='cpu'?(left?'You win':'Computer wins'):(left?'Left':'Right')+' player wins',400,200)}
+}
+requestAnimationFrame(loop);
+</script></body></html>
